@@ -108,6 +108,21 @@ struct ContentView: View {
         )
 
         List(selection: selectedOrgId) {
+            Section {
+                // Small Clever Cloud wordmark at the top of the sidebar so the
+                // brand is present without taking the whole header space. The
+                // SVG fill is dark purple — fine on the light sidebar material;
+                // we let SwiftUI render it as-is here.
+                Image("CleverCloudLogo")
+                    .resizable()
+                    .aspectRatio(contentMode: .fit)
+                    .frame(height: 22)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.vertical, 4)
+                    .listRowInsets(EdgeInsets(top: 4, leading: 12, bottom: 8, trailing: 12))
+                    .listRowSeparator(.hidden)
+                    .listRowBackground(Color.clear)
+            }
             Section("Organizations") {
                 ForEach(appState.organizations) { org in
                     Label {

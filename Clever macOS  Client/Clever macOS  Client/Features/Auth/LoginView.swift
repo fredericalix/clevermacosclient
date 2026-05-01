@@ -39,21 +39,23 @@ struct LoginView: View {
     // MARK: - Logo
 
     private var logoSection: some View {
-        VStack(spacing: 20) {
-            Image(systemName: "cloud.fill")
-                .font(.system(size: 64, weight: .semibold))
-                .symbolRenderingMode(.hierarchical)
+        VStack(spacing: 28) {
+            // Official Clever Cloud wordmark — the SVG's native fill is dark
+            // purple (#39396D), invisible on the navy backdrop, so we render
+            // it as a template and tint white. The drop-shadow picks up the
+            // brand pink to keep continuity with the wave animation behind.
+            Image("CleverCloudLogo")
+                .renderingMode(.template)
+                .resizable()
+                .aspectRatio(contentMode: .fit)
+                .frame(height: 64)
                 .foregroundStyle(Color.cleverNeutralWhite)
                 .shadow(color: Color.cleverPrimary.opacity(0.45), radius: 24, y: 8)
 
             VStack(spacing: 8) {
-                Text("Welcome to")
+                Text("Welcome to the Admin")
                     .font(.title3.weight(.light))
                     .foregroundStyle(Color.cleverNeutralWhite.opacity(0.85))
-
-                Text("Clever Cloud Admin")
-                    .font(.system(size: 32, weight: .bold, design: .rounded))
-                    .foregroundStyle(Color.cleverNeutralWhite)
 
                 Text("Manage your applications, add-ons, and deployments.")
                     .font(.subheadline)
