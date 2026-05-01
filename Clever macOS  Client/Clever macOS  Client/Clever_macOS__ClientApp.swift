@@ -20,24 +20,22 @@ struct Clever_macOS__ClientApp: App {
 }
 
 struct AppRootView: View {
-    @State private var coordinator = AppCoordinator()
-    @State private var appState: AppState?
+    // Both must exist before the first body evaluation: the window's toolbar
+    // is built immediately and reads @Environment(AppState.self) from inside
+    // ContentView. A lazy `appState = nil + create in onAppear` lookup
+    // assertion-fails in SwiftUICore on launch.
+    @State private var coordinator: AppCoordinator
+    @State private var appState: AppState
+
+    init() {
+        let coordinator = AppCoordinator()
+        _coordinator = State(initialValue: coordinator)
+        _appState = State(initialValue: AppState(cleverCloudSDK: coordinator.cleverCloudSDK))
+    }
 
     var body: some View {
-        Group {
-            if let appState {
-                coordinator.rootView()
-                    .environment(coordinator)
-                    .environment(appState)
-            } else {
-                coordinator.rootView()
-                    .environment(coordinator)
-            }
-        }
-        .onAppear {
-            if appState == nil {
-                appState = AppState(cleverCloudSDK: coordinator.cleverCloudSDK)
-            }
-        }
+        coordinator.rootView()
+            .environment(coordinator)
+            .environment(appState)
     }
 }
