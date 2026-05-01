@@ -40,6 +40,13 @@ struct MetricsTab: View {
                     .font(.title2)
                     .fontWeight(.semibold)
                 Spacer()
+                Button {
+                    Task { await loadMetricsData() }
+                } label: {
+                    Label("Refresh", systemImage: "arrow.clockwise")
+                }
+                .buttonStyle(.bordered)
+                .disabled(isLoadingMetrics)
                 Picker("Period", selection: $selectedMetricsPeriod) {
                     Text("1H").tag("PT1H")
                     Text("6H").tag("PT6H")

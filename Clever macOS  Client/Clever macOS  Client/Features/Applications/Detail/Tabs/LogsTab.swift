@@ -1,18 +1,25 @@
 import SwiftUI
 
-// Logs tab: one-shot historical fetch via cleverCloudSDK.applications.getApplicationLogs.
-// Live tail (AsyncThrowingStream) lands in Phase 6 — see TODO below.
+// Logs tab with two modes:
+//   - Snapshot (default): one-shot historical fetch (last 24 h, capped to 250).
+//   - Live tail: AsyncThrowingStream from CCApplicationService that yields
+//     entries as they arrive, with auto-reconnect on transient errors and a
+//     500-entry rolling buffer.
 struct LogsTab: View {
     @Environment(AppCoordinator.self) private var coordinator
 
     let application: CCApplication
     let organizationId: String?
 
+    private static let maxBuffer = 500
+
     @State private var logs: [CCLogEntry] = []
     @State private var isLoadingLogs = false
     @State private var logsError: String?
     @State private var searchText: String = ""
     @State private var selectedLogLevel: CCLogLevel?
+    @State private var isLive = false
+    @State private var liveTask: Task<Void, Never>?
 
     private var filteredLogs: [CCLogEntry] {
         logs.filter { entry in
@@ -27,14 +34,43 @@ struct LogsTab: View {
                 Text("Application Logs")
                     .font(.title2)
                     .fontWeight(.bold)
+                if isLive {
+                    Label("Live", systemImage: "dot.radiowaves.left.and.right")
+                        .font(.caption)
+                        .foregroundStyle(.green)
+                        .padding(.horizontal, 8).padding(.vertical, 2)
+                        .background(.green.opacity(0.12), in: Capsule())
+                }
                 Spacer()
                 Button {
-                    Task { await loadLogs() }
+                    logs.removeAll()
+                } label: {
+                    Label("Clear", systemImage: "trash")
+                }
+                .buttonStyle(.bordered)
+                .keyboardShortcut("k", modifiers: .command)
+                .disabled(logs.isEmpty)
+
+                Toggle(isOn: Binding(
+                    get: { isLive },
+                    set: { newValue in
+                        isLive = newValue
+                        if newValue { startLiveTail() } else { stopLiveTail() }
+                    }
+                )) {
+                    Label(isLive ? "Pause" : "Live tail",
+                          systemImage: isLive ? "pause.fill" : "play.fill")
+                }
+                .toggleStyle(.button)
+                .buttonStyle(.bordered)
+
+                Button {
+                    Task { await loadSnapshot() }
                 } label: {
                     Label("Refresh", systemImage: "arrow.clockwise")
                 }
                 .buttonStyle(.bordered)
-                .disabled(isLoadingLogs)
+                .disabled(isLoadingLogs || isLive)
             }
             .padding()
 
@@ -57,7 +93,13 @@ struct LogsTab: View {
             content
         }
         .task(id: application.id) {
-            await loadLogs()
+            // Stop any previous live tail when switching apps.
+            stopLiveTail()
+            isLive = false
+            await loadSnapshot()
+        }
+        .onDisappear {
+            stopLiveTail()
         }
     }
 
@@ -82,7 +124,7 @@ struct LogsTab: View {
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .multilineTextAlignment(.center)
-                Button("Retry") { Task { await loadLogs() } }
+                Button("Retry") { Task { await loadSnapshot() } }
                     .buttonStyle(.borderedProminent)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -92,10 +134,10 @@ struct LogsTab: View {
                 Image(systemName: "doc.text.magnifyingglass")
                     .font(.largeTitle)
                     .foregroundStyle(.secondary)
-                Text(logs.isEmpty ? "No logs yet" : "No matching logs")
+                Text(logs.isEmpty ? (isLive ? "Waiting for live entries…" : "No logs yet") : "No matching logs")
                     .font(.headline)
                     .foregroundStyle(.secondary)
-                Text("Up to 250 entries are fetched at a time. Live tail arrives in a later phase.")
+                Text("Snapshot fetches up to 250 entries. Live tail buffers \(Self.maxBuffer); older entries roll off.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .multilineTextAlignment(.center)
@@ -103,25 +145,31 @@ struct LogsTab: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .padding()
         } else {
-            ScrollView {
-                LazyVStack(alignment: .leading, spacing: 4) {
-                    ForEach(filteredLogs) { entry in
-                        LogRow(entry: entry)
+            ScrollViewReader { proxy in
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 4) {
+                        ForEach(filteredLogs) { entry in
+                            LogRow(entry: entry)
+                                .id(entry.id)
+                        }
+                    }
+                    .padding(.horizontal)
+                    .padding(.bottom, 12)
+                }
+                .onChange(of: filteredLogs.first?.id) { _, _ in
+                    if isLive, let first = filteredLogs.first {
+                        proxy.scrollTo(first.id, anchor: .top)
                     }
                 }
-                .padding(.horizontal)
-                .padding(.bottom, 12)
             }
         }
     }
 
-    private func loadLogs() async {
+    private func loadSnapshot() async {
         isLoadingLogs = true
         logsError = nil
         defer { isLoadingLogs = false }
         do {
-            // TODO: Phase 6 — replace this one-shot fetch with an AsyncThrowingStream
-            // live-tail driven by a button toggle in the toolbar.
             let entries = try await coordinator.cleverCloudSDK.applications.getApplicationLogs(
                 applicationId: application.id,
                 organizationId: organizationId,
@@ -131,6 +179,36 @@ struct LogsTab: View {
         } catch {
             logsError = error.localizedDescription
         }
+    }
+
+    private func startLiveTail() {
+        liveTask?.cancel()
+        logsError = nil
+        let stream = coordinator.cleverCloudSDK.applications.streamApplicationLogs(
+            applicationId: application.id,
+            organizationId: organizationId
+        )
+        liveTask = Task { @MainActor in
+            do {
+                for try await entry in stream {
+                    if Task.isCancelled { return }
+                    logs.insert(entry, at: 0)
+                    if logs.count > Self.maxBuffer {
+                        logs.removeLast(logs.count - Self.maxBuffer)
+                    }
+                }
+            } catch {
+                if !Task.isCancelled {
+                    logsError = "Live tail error: \(error.localizedDescription)"
+                    isLive = false
+                }
+            }
+        }
+    }
+
+    private func stopLiveTail() {
+        liveTask?.cancel()
+        liveTask = nil
     }
 }
 

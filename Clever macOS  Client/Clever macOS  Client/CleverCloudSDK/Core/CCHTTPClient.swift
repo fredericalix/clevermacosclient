@@ -237,6 +237,80 @@ public nonisolated final class CCHTTPClient: Sendable {
         return buffer.withLock { $0.data }
     }
 
+    // MARK: - SSE streaming (continuous live tail)
+
+    // Yields raw SSE event blocks (everything between two blank lines) as soon
+    // as they arrive. Reconnects with exponential backoff when the connection
+    // drops — covers laptop sleep/wake, transient 5xx, and Wi-Fi flapping. The
+    // stream ends only when the consumer cancels the iterating Task.
+    public func sseEvents(
+        _ endpoint: String,
+        apiVersion: APIVersion = .v4
+    ) -> AsyncThrowingStream<String, Error> {
+        let session = self.session
+        let signer = self.signer
+        let url = buildURL(endpoint: endpoint, apiVersion: apiVersion)
+        let debug = configuration.enableDebugLogging
+
+        return AsyncThrowingStream { continuation in
+            let task = Task {
+                guard let url else {
+                    continuation.finish(throwing: CCError.invalidURL)
+                    return
+                }
+
+                var backoff: Duration = .seconds(1)
+                while !Task.isCancelled {
+                    do {
+                        var request = URLRequest(url: url)
+                        request.httpMethod = "GET"
+                        request.setValue("text/event-stream", forHTTPHeaderField: "Accept")
+                        request = try signer.signRequest(request)
+
+                        let (bytes, response) = try await session.bytes(for: request)
+                        guard let http = response as? HTTPURLResponse else {
+                            throw CCError.invalidResponse
+                        }
+                        guard 200...299 ~= http.statusCode else {
+                            throw CCError.httpError(statusCode: http.statusCode, message: nil)
+                        }
+
+                        backoff = .seconds(1) // reset after a successful connect
+                        var buffer = ""
+                        for try await line in bytes.lines {
+                            try Task.checkCancellation()
+                            if line.isEmpty {
+                                if !buffer.isEmpty {
+                                    continuation.yield(buffer)
+                                    buffer = ""
+                                }
+                            } else {
+                                if !buffer.isEmpty { buffer += "\n" }
+                                buffer += line
+                            }
+                        }
+                        // Server closed the stream cleanly — reconnect.
+                    } catch is CancellationError {
+                        continuation.finish()
+                        return
+                    } catch {
+                        if debug {
+                            debugLog("🔄 SSE reconnect after error: \(error.localizedDescription) — backoff \(backoff)")
+                        }
+                        if Task.isCancelled {
+                            continuation.finish()
+                            return
+                        }
+                        try? await Task.sleep(for: backoff)
+                        backoff = min(backoff * 2, .seconds(30))
+                    }
+                }
+                continuation.finish()
+            }
+            continuation.onTermination = { _ in task.cancel() }
+        }
+    }
+
     // MARK: - Helpers
 
     private func buildURL(endpoint: String, apiVersion: APIVersion) -> URL? {

@@ -279,22 +279,52 @@ public nonisolated final class CCApplicationService: Sendable {
         limit: Int = 100,
         since: Date? = nil
     ) async throws -> [CCLogEntry] {
-        // TODO: Phase 6 — add a continuous AsyncThrowingStream for live-tail
-        // streaming on top of httpClient.getSSEData (or a dedicated streaming
-        // method that does not collect the events but yields them as they
-        // arrive).
         let sinceDate = since ?? Date().addingTimeInterval(-24 * 3600)
         let sinceStr = ISO8601DateFormatter().string(from: sinceDate)
-        let endpoint: String
-        if let orgId = organizationId {
-            endpoint = "/logs/organisations/\(orgId)/applications/\(applicationId)/logs?limit=\(limit)&since=\(sinceStr)"
-        } else {
-            endpoint = "/logs/self/applications/\(applicationId)/logs?limit=\(limit)&since=\(sinceStr)"
-        }
+        let endpoint = Self.logsEndpoint(applicationId: applicationId, organizationId: organizationId)
+            + "?limit=\(limit)&since=\(sinceStr)"
 
         let data = try await httpClient.getSSEData(endpoint, apiVersion: .v4, timeout: 10)
         let sseText = String(data: data, encoding: .utf8) ?? ""
         return Self.parseSSELogEvents(sseText)
+    }
+
+    /// Live-tail logs as an AsyncThrowingStream. Yields entries as they arrive
+    /// from the SSE endpoint; reconnects with exponential backoff on transient
+    /// errors (sleep/wake, server hiccup). Cancellation propagates from the
+    /// consumer via Task.cancel().
+    public func streamApplicationLogs(
+        applicationId: String,
+        organizationId: String? = nil
+    ) -> AsyncThrowingStream<CCLogEntry, Error> {
+        let endpoint = Self.logsEndpoint(applicationId: applicationId, organizationId: organizationId)
+        let httpClient = self.httpClient
+
+        return AsyncThrowingStream { continuation in
+            let task = Task {
+                do {
+                    for try await event in httpClient.sseEvents(endpoint, apiVersion: .v4) {
+                        try Task.checkCancellation()
+                        if let entry = Self.parseSSEEvent(event) {
+                            continuation.yield(entry)
+                        }
+                    }
+                    continuation.finish()
+                } catch is CancellationError {
+                    continuation.finish()
+                } catch {
+                    continuation.finish(throwing: error)
+                }
+            }
+            continuation.onTermination = { _ in task.cancel() }
+        }
+    }
+
+    private static func logsEndpoint(applicationId: String, organizationId: String?) -> String {
+        if let orgId = organizationId {
+            return "/logs/organisations/\(orgId)/applications/\(applicationId)/logs"
+        }
+        return "/logs/self/applications/\(applicationId)/logs"
     }
 
     // MARK: - SSE parsing helpers
@@ -303,70 +333,68 @@ public nonisolated final class CCApplicationService: Sendable {
     /// SSE format: "data:{json}\nevent:APPLICATION_LOG\nid:...\n\n"
     static func parseSSELogEvents(_ sseText: String) -> [CCLogEntry] {
         var entries: [CCLogEntry] = []
+        for event in sseText.components(separatedBy: "\n\n") {
+            if let entry = parseSSEEvent(event) {
+                entries.append(entry)
+            }
+        }
+        entries.sort { $0.timestamp > $1.timestamp }
+        return entries
+    }
+
+    /// Parse a single SSE event block (the lines between two blank lines)
+    /// into a `CCLogEntry`. Returns nil for non-APPLICATION_LOG events
+    /// (e.g. HEARTBEAT) and for malformed payloads.
+    static func parseSSEEvent(_ event: String) -> CCLogEntry? {
         let isoFormatter = ISO8601DateFormatter()
         isoFormatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
 
-        let events = sseText.components(separatedBy: "\n\n")
-
-        for event in events {
-            let lines = event.components(separatedBy: "\n")
-
-            var dataLine: String?
-            var eventType: String?
-
-            for line in lines {
-                if line.hasPrefix("data:") {
-                    dataLine = String(line.dropFirst(5))
-                } else if line.hasPrefix("event:") {
-                    eventType = String(line.dropFirst(6))
-                }
+        var dataLine: String?
+        var eventType: String?
+        for line in event.components(separatedBy: "\n") {
+            if line.hasPrefix("data:") {
+                dataLine = String(line.dropFirst(5))
+            } else if line.hasPrefix("event:") {
+                eventType = String(line.dropFirst(6))
             }
-
-            guard let jsonString = dataLine, !jsonString.isEmpty,
-                  eventType == "APPLICATION_LOG" else {
-                continue
-            }
-
-            guard let jsonData = jsonString.data(using: .utf8),
-                  let json = try? JSONSerialization.jsonObject(with: jsonData) as? [String: Any],
-                  let message = json["message"] as? String else {
-                continue
-            }
-
-            let timestamp: Date
-            if let dateStr = json["date"] as? String {
-                timestamp = isoFormatter.date(from: dateStr)
-                    ?? ISO8601DateFormatter().date(from: dateStr)
-                    ?? Date()
-            } else {
-                timestamp = Date()
-            }
-
-            let level: CCLogLevel
-            if let severity = json["severity"] as? String {
-                switch severity.lowercased() {
-                case "debug": level = .debug
-                case "info", "informational": level = .info
-                case "warning", "warn": level = .warning
-                case "error", "err", "critical", "alert", "emergency": level = .error
-                default: level = .info
-                }
-            } else {
-                level = .info
-            }
-
-            let entry = CCLogEntry(
-                timestamp: timestamp,
-                message: message,
-                level: level,
-                source: json["service"] as? String,
-                instanceId: json["instanceId"] as? String
-            )
-            entries.append(entry)
         }
 
-        entries.sort { $0.timestamp > $1.timestamp }
-        return entries
+        guard let jsonString = dataLine, !jsonString.isEmpty,
+              eventType == "APPLICATION_LOG",
+              let jsonData = jsonString.data(using: .utf8),
+              let json = try? JSONSerialization.jsonObject(with: jsonData) as? [String: Any],
+              let message = json["message"] as? String
+        else { return nil }
+
+        let timestamp: Date
+        if let dateStr = json["date"] as? String {
+            timestamp = isoFormatter.date(from: dateStr)
+                ?? ISO8601DateFormatter().date(from: dateStr)
+                ?? Date()
+        } else {
+            timestamp = Date()
+        }
+
+        let level: CCLogLevel
+        if let severity = json["severity"] as? String {
+            switch severity.lowercased() {
+            case "debug": level = .debug
+            case "info", "informational": level = .info
+            case "warning", "warn": level = .warning
+            case "error", "err", "critical", "alert", "emergency": level = .error
+            default: level = .info
+            }
+        } else {
+            level = .info
+        }
+
+        return CCLogEntry(
+            timestamp: timestamp,
+            message: message,
+            level: level,
+            source: json["service"] as? String,
+            instanceId: json["instanceId"] as? String
+        )
     }
 
     // MARK: - Path helpers
