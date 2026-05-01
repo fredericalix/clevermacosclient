@@ -154,7 +154,8 @@ struct ContentView: View {
     @ViewBuilder
     private var detail: some View {
         if let appId = selectedAppId, let app = appState.applications.first(where: { $0.id == appId }) {
-            ApplicationDetailPlaceholder(app: app, status: appState.applicationStatuses[app.id])
+            ApplicationDetailView(application: app)
+                .id(app.id) // ensure tabs reset when switching apps
         } else if let addonId = selectedAddonId, let addon = appState.addons.first(where: { $0.id == addonId }) {
             AddonDetailPlaceholder(addon: addon)
         } else {
@@ -243,31 +244,7 @@ private struct AddonRow: View {
     }
 }
 
-// MARK: - Detail placeholders (replaced in Phases 5/7)
-
-private struct ApplicationDetailPlaceholder: View {
-    let app: CCApplication
-    let status: String?
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Text(app.displayName).font(.largeTitle).bold()
-            if let description = app.description, !description.isEmpty {
-                Text(description).foregroundStyle(.secondary)
-            }
-            if let status {
-                Label(status, systemImage: "circle.fill")
-                    .foregroundStyle(.tint)
-            }
-            Divider()
-            Text("Application detail will arrive in Phase 5.")
-                .foregroundStyle(.secondary)
-            Spacer()
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(24)
-    }
-}
+// MARK: - Detail placeholders (Addon stays for Phase 7)
 
 private struct AddonDetailPlaceholder: View {
     let addon: CCAddon
