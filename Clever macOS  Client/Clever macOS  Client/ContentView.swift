@@ -16,6 +16,7 @@ struct ContentView: View {
     @State private var selectedAppId: String?
     @State private var selectedAddonId: String?
     @State private var sidebarSelection: SidebarItem? = .organizations
+    @State private var showingCreateAddon = false
 
     enum SidebarItem: Hashable {
         case organizations
@@ -49,6 +50,24 @@ struct ContentView: View {
                 }
                 .keyboardShortcut("r", modifiers: .command)
                 .disabled(appState.isLoading)
+            }
+            ToolbarItem(placement: .primaryAction) {
+                Button {
+                    showingCreateAddon = true
+                } label: {
+                    Label("New Add-on", systemImage: "plus")
+                }
+                .keyboardShortcut("n", modifiers: [.command, .shift])
+                .disabled(appState.selectedOrganization == nil)
+                .help("Create a new add-on")
+            }
+        }
+        .sheet(isPresented: $showingCreateAddon) {
+            CreateAddonView { created in
+                appState.addons.append(created)
+                selectedAppId = nil
+                selectedAddonId = created.id
+                Task { await appState.refreshOrganizationData() }
             }
         }
         .task {
@@ -157,7 +176,8 @@ struct ContentView: View {
             ApplicationDetailView(application: app)
                 .id(app.id) // ensure tabs reset when switching apps
         } else if let addonId = selectedAddonId, let addon = appState.addons.first(where: { $0.id == addonId }) {
-            AddonDetailPlaceholder(addon: addon)
+            AddonDetailView(addon: addon)
+                .id(addon.id) // ensure tabs reset when switching add-ons
         } else {
             ContentUnavailableView(
                 "No selection",
@@ -241,25 +261,6 @@ private struct AddonRow: View {
             }
             Spacer()
         }
-    }
-}
-
-// MARK: - Detail placeholders (Addon stays for Phase 7)
-
-private struct AddonDetailPlaceholder: View {
-    let addon: CCAddon
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Text(addon.displayName).font(.largeTitle).bold()
-            Text(addon.providerDisplayName).foregroundStyle(.secondary)
-            Divider()
-            Text("Add-on detail will arrive in Phase 7.")
-                .foregroundStyle(.secondary)
-            Spacer()
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(24)
     }
 }
 
