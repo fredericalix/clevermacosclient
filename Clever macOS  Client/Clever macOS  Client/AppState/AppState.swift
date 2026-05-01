@@ -198,12 +198,14 @@ final class AppState {
             applicationStatuses[app.id] = "Loading..."
         }
 
+        // Fetch all status calls in parallel — the previous 200ms-per-app
+        // stagger turned an 8-app refresh into a ~1.6s wait before the last
+        // task even dispatched. URLSession + the Clever Cloud API handle 8
+        // concurrent GETs without trouble.
         await withTaskGroup(of: (String, String).self) { group in
-            for (index, app) in apps.enumerated() {
+            for app in apps {
                 let appId = app.id
-                let delayMs = index * 200
                 group.addTask {
-                    try? await Task.sleep(for: .milliseconds(delayMs))
                     do {
                         let instances: [CCApplicationInstance]
                         if let orgId, orgId.hasPrefix("orga_") {

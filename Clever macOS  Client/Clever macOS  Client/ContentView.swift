@@ -77,7 +77,10 @@ struct ContentView: View {
             await refreshSelectedOrgData()
             startPolling()
         }
-        .onChange(of: appState.selectedOrganization?.id) { _, _ in
+        .onChange(of: appState.selectedOrganization?.id) { oldValue, newValue in
+            // Skip the initial nil → first-org transition; .task already
+            // covers the bootstrap fetch. Only react to genuine org switches.
+            guard oldValue != nil, oldValue != newValue else { return }
             Task {
                 selectedAppId = nil
                 selectedAddonId = nil
@@ -107,8 +110,13 @@ struct ContentView: View {
         List(selection: selectedOrgId) {
             Section("Organizations") {
                 ForEach(appState.organizations) { org in
-                    Label(org.name, systemImage: org.isPersonalSpace ? "person.circle" : "building.2")
-                        .tag(org.id as String?)
+                    Label {
+                        Text(org.name)
+                    } icon: {
+                        Image(systemName: org.isPersonalSpace ? "person.crop.circle.fill" : "building.2.fill")
+                            .foregroundStyle(.tint)
+                    }
+                    .tag(org.id as String?)
                 }
             }
             if let error = appState.organizationError {
@@ -128,6 +136,8 @@ struct ContentView: View {
             }
         }
         .listStyle(.sidebar)
+        .scrollContentBackground(.hidden)
+        .background(.thinMaterial)
     }
 
     // MARK: - Content (apps + addons)
@@ -136,9 +146,9 @@ struct ContentView: View {
     private var content: some View {
         if appState.selectedOrganization == nil {
             ContentUnavailableView(
-                "Select an organization",
-                systemImage: "building.2",
-                description: Text("Pick an org or your personal space in the sidebar.")
+                "Pick an organization",
+                systemImage: "building.2.fill",
+                description: Text("Choose your personal space or one of your orgs in the sidebar to see its applications and add-ons.")
             )
         } else {
             List(selection: $selectedAppId) {
@@ -189,9 +199,9 @@ struct ContentView: View {
                 .id(addon.id) // ensure tabs reset when switching add-ons
         } else {
             ContentUnavailableView(
-                "No selection",
-                systemImage: "square.dashed",
-                description: Text("Select an application or add-on to see details.")
+                "Pick something to inspect",
+                systemImage: "sidebar.squares.right",
+                description: Text("Select an application or add-on in the list to see environment variables, deployments, logs and more.")
             )
         }
     }
@@ -229,31 +239,23 @@ private struct ApplicationRow: View {
     let status: String?
 
     var body: some View {
-        HStack(spacing: 8) {
-            Circle()
-                .fill(statusColor)
-                .frame(width: 8, height: 8)
+        HStack(spacing: 10) {
+            Image(systemName: "globe.americas.fill")
+                .font(.body)
+                .foregroundStyle(.tint)
+                .frame(width: 18)
             VStack(alignment: .leading, spacing: 2) {
                 Text(app.displayName).font(.body)
                 if !app.zone.isEmpty {
-                    Text(app.zone).font(.caption).foregroundStyle(.secondary)
+                    Text(app.zone)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
                 }
             }
-            Spacer()
-            if let status, status != "Loading..." {
-                Text(status).font(.caption).foregroundStyle(.secondary)
-            }
+            Spacer(minLength: 8)
+            StatusPill(status: status)
         }
-    }
-
-    private var statusColor: Color {
-        switch status {
-        case "Running": return .green
-        case "Deploying": return .orange
-        case "Failed", "Error": return .red
-        case "Stopped": return .gray
-        default: return .secondary
-        }
+        .frame(minHeight: 36)
     }
 }
 
@@ -261,14 +263,58 @@ private struct AddonRow: View {
     let addon: CCAddon
 
     var body: some View {
-        HStack(spacing: 8) {
-            Image(systemName: "cylinder.split.1x2")
+        HStack(spacing: 10) {
+            Image(systemName: "cylinder.split.1x2.fill")
+                .font(.body)
                 .foregroundStyle(.tint)
+                .frame(width: 18)
             VStack(alignment: .leading, spacing: 2) {
                 Text(addon.displayName).font(.body)
-                Text(addon.providerDisplayName).font(.caption).foregroundStyle(.secondary)
+                Text(addon.providerDisplayName)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
             }
-            Spacer()
+            Spacer(minLength: 8)
+        }
+        .frame(minHeight: 36)
+    }
+}
+
+private struct StatusPill: View {
+    let status: String?
+
+    var body: some View {
+        if let status {
+            if status == "Loading..." {
+                HStack(spacing: 4) {
+                    ProgressView()
+                        .controlSize(.mini)
+                    Text("Loading")
+                        .font(.caption2.weight(.medium))
+                }
+                .padding(.horizontal, 8)
+                .padding(.vertical, 3)
+                .background(Color.secondary.opacity(0.12), in: Capsule())
+                .foregroundStyle(.secondary)
+            } else {
+                Text(status)
+                    .font(.caption2.weight(.medium))
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 3)
+                    .background(color(for: status).opacity(0.15), in: Capsule())
+                    .foregroundStyle(color(for: status))
+                    .lineLimit(1)
+            }
+        }
+    }
+
+    private func color(for status: String) -> Color {
+        switch status {
+        case "Running": return .green
+        case "Deploying": return .orange
+        case "Failed", "Error": return .red
+        case "Stopped": return .gray
+        default: return .secondary
         }
     }
 }

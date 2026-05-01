@@ -329,12 +329,18 @@ public nonisolated final class CCApplicationService: Sendable {
 
     // MARK: - SSE parsing helpers
 
-    /// Parse SSE text into log entries.
-    /// SSE format: "data:{json}\nevent:APPLICATION_LOG\nid:...\n\n"
+    /// Parse a stream of SSE text into log entries by iterating each line and
+    /// decoding any `data:` line independently. Doesn't rely on `\n\n` event
+    /// boundaries because URLSession.bytes.lines doesn't yield empty lines —
+    /// the buffer never contains them — so block-based splitting was always
+    /// returning a single monolithic event.
     static func parseSSELogEvents(_ sseText: String) -> [CCLogEntry] {
         var entries: [CCLogEntry] = []
-        for event in sseText.components(separatedBy: "\n\n") {
-            if let entry = parseSSEEvent(event) {
+        for rawLine in sseText.components(separatedBy: "\n") {
+            guard rawLine.hasPrefix("data:") else { continue }
+            var jsonString = String(rawLine.dropFirst(5))
+            if jsonString.hasPrefix(" ") { jsonString = String(jsonString.dropFirst()) }
+            if let entry = parseLogJSON(jsonString) {
                 entries.append(entry)
             }
         }
@@ -346,51 +352,49 @@ public nonisolated final class CCApplicationService: Sendable {
         return entries
     }
 
-    /// Parse a single SSE event block (the lines between two blank lines)
-    /// into a `CCLogEntry`. Returns nil for explicitly typed non-log events
-    /// (HEARTBEAT) and for malformed payloads. Lenient about the event type:
-    /// if the SSE frame omits an `event:` header (the v4 default), we still
-    /// try to parse any JSON payload that has a `message` field.
+    /// Parse a single SSE event frame (one block yielded by sseEvents). Returns
+    /// nil for explicit HEARTBEAT events and unrecognised event types,
+    /// otherwise tries each `data:` line in the frame and returns the first
+    /// log entry it can decode.
     static func parseSSEEvent(_ event: String) -> CCLogEntry? {
-        let isoFormatter = ISO8601DateFormatter()
-        isoFormatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-
-        var dataLine: String?
         var eventType: String?
+        var dataLines: [String] = []
         for line in event.components(separatedBy: "\n") {
             if line.hasPrefix("data:") {
                 var value = String(line.dropFirst(5))
                 if value.hasPrefix(" ") { value = String(value.dropFirst()) }
-                dataLine = value
+                dataLines.append(value)
             } else if line.hasPrefix("event:") {
                 var value = String(line.dropFirst(6))
                 if value.hasPrefix(" ") { value = String(value.dropFirst()) }
                 eventType = value
             }
         }
+        if let eventType {
+            if eventType == "HEARTBEAT" { return nil }
+            if eventType != "APPLICATION_LOG", eventType != "log" { return nil }
+        }
+        for jsonString in dataLines {
+            if let entry = parseLogJSON(jsonString) { return entry }
+        }
+        return nil
+    }
 
-        if let eventType, eventType == "HEARTBEAT" { return nil }
-
-        guard let jsonString = dataLine, !jsonString.isEmpty,
-              let jsonData = jsonString.data(using: .utf8),
-              let json = try? JSONSerialization.jsonObject(with: jsonData) as? [String: Any]
+    /// Decode a single `data:` payload (already stripped of the `data:` prefix)
+    /// into a CCLogEntry. Returns nil if the JSON doesn't look like a log
+    /// frame (no message, can't decode).
+    static func parseLogJSON(_ jsonString: String) -> CCLogEntry? {
+        guard !jsonString.isEmpty,
+              let data = jsonString.data(using: .utf8),
+              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let message = (json["message"] as? String) ?? (json["msg"] as? String)
         else { return nil }
 
-        // If there's an explicit event type and it's something other than an
-        // application log, skip — we don't know how to render it.
-        if let eventType, eventType != "APPLICATION_LOG", eventType != "log" {
-            return nil
-        }
-
-        guard let message = (json["message"] as? String) ?? (json["msg"] as? String) else {
-            return nil
-        }
-
+        let iso = ISO8601DateFormatter()
+        iso.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
         let timestamp: Date
         if let dateStr = json["date"] as? String {
-            timestamp = isoFormatter.date(from: dateStr)
-                ?? ISO8601DateFormatter().date(from: dateStr)
-                ?? Date()
+            timestamp = iso.date(from: dateStr) ?? ISO8601DateFormatter().date(from: dateStr) ?? Date()
         } else {
             timestamp = Date()
         }
@@ -399,7 +403,6 @@ public nonisolated final class CCApplicationService: Sendable {
         if let severity = json["severity"] as? String {
             switch severity.lowercased() {
             case "debug": level = .debug
-            case "info", "informational": level = .info
             case "warning", "warn": level = .warning
             case "error", "err", "critical", "alert", "emergency": level = .error
             default: level = .info
