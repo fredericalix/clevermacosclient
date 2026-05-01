@@ -1,0 +1,23 @@
+# Reference iOS app — read-only, lives in its own Git repo
+archive/
+
+# macOS
+.DS_Store
+
+# Xcode
+build/
+DerivedData/
+*.xcuserstate
+xcuserdata/
+
+# Swift Package Manager
+.build/
+.swiftpm/
+Package.resolved
+
+# Bundler / fastlane
+.bundle/
+vendor/
+
+# Misc
+*.log
