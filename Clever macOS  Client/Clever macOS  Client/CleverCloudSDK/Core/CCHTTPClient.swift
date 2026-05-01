@@ -194,9 +194,14 @@ public nonisolated final class CCHTTPClient: Sendable {
             throw CCError.authenticationFailed
         }
 
+        if configuration.enableDebugLogging {
+            debugLog("🔍 🌊 [CCHTTPClient] SSE GET \(request.url?.absoluteString ?? "?") (timeout \(timeout)s)")
+        }
+
         struct BufferState: Sendable {
             var data = Data()
             var sawLogEvent = false
+            var heartbeats = 0
         }
         let buffer = OSAllocatedUnfairLock(initialState: BufferState())
         let session = self.session
@@ -217,7 +222,18 @@ public nonisolated final class CCHTTPClient: Sendable {
                     if line.contains("APPLICATION_LOG") {
                         state.sawLogEvent = true
                     }
-                    return state.sawLogEvent && line.contains("HEARTBEAT")
+                    if line.contains("HEARTBEAT") {
+                        state.heartbeats += 1
+                    }
+                    // Stop when:
+                    //  - we got the historical burst and the server moved on to keep-alive
+                    //    (sawLogEvent && a HEARTBEAT arrives), OR
+                    //  - we've seen 2 HEARTBEATs without a single APPLICATION_LOG (the app
+                    //    simply has no recent logs — don't make the user wait the full
+                    //    timeout for an empty result).
+                    let burstDone = state.sawLogEvent && line.contains("HEARTBEAT")
+                    let emptyStream = !state.sawLogEvent && state.heartbeats >= 2
+                    return burstDone || emptyStream
                 }
                 if shouldStop { return }
             }

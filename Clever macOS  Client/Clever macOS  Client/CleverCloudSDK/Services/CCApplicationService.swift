@@ -338,6 +338,7 @@ public nonisolated final class CCApplicationService: Sendable {
                 entries.append(entry)
             }
         }
+        debugLog("ℹ️ 📋 [CCApplicationService] Parsed \(entries.count) log entries from \(sseText.count) bytes of SSE")
         entries.sort { $0.timestamp > $1.timestamp }
         return entries
     }
