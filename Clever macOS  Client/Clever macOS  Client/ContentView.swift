@@ -93,13 +93,22 @@ struct ContentView: View {
 
     @ViewBuilder
     private var sidebar: some View {
-        @Bindable var appState = appState
+        // List selection is keyed off the org id string (the Mac-native
+        // pattern). Selecting a CCOrganization directly works on iPad but
+        // doesn't reliably propagate inside NavigationSplitView on macOS —
+        // the row highlights but the binding never writes back.
+        let selectedOrgId = Binding<String?>(
+            get: { appState.selectedOrganization?.id },
+            set: { newId in
+                appState.selectedOrganization = appState.organizations.first { $0.id == newId }
+            }
+        )
 
-        List(selection: $appState.selectedOrganization) {
+        List(selection: selectedOrgId) {
             Section("Organizations") {
                 ForEach(appState.organizations) { org in
                     Label(org.name, systemImage: org.isPersonalSpace ? "person.circle" : "building.2")
-                        .tag(Optional(org))
+                        .tag(org.id as String?)
                 }
             }
             if let error = appState.organizationError {
