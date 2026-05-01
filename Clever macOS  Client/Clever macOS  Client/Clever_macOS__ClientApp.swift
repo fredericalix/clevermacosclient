@@ -3,27 +3,10 @@ import SwiftUI
 @main
 struct Clever_macOS__ClientApp: App {
 
-    init() {
-        debugLog("ℹ️ App launching")
-    }
-
-    var body: some Scene {
-        WindowGroup {
-            AppRootView()
-        }
-        .defaultSize(width: 1100, height: 720)
-        .commands {
-            CommandGroup(replacing: .newItem) {}
-            SidebarCommands()
-        }
-    }
-}
-
-struct AppRootView: View {
-    // Both must exist before the first body evaluation: the window's toolbar
-    // is built immediately and reads @Environment(AppState.self) from inside
-    // ContentView. A lazy `appState = nil + create in onAppear` lookup
-    // assertion-fails in SwiftUICore on launch.
+    // App owns the singletons so the WindowGroup and the Settings scene
+    // share the same AppCoordinator + AppState. They must exist before the
+    // first body evaluation because the window toolbar reads
+    // @Environment(AppState.self) immediately on launch.
     @State private var coordinator: AppCoordinator
     @State private var appState: AppState
 
@@ -31,11 +14,25 @@ struct AppRootView: View {
         let coordinator = AppCoordinator()
         _coordinator = State(initialValue: coordinator)
         _appState = State(initialValue: AppState(cleverCloudSDK: coordinator.cleverCloudSDK))
+        debugLog("ℹ️ App launching")
     }
 
-    var body: some View {
-        coordinator.rootView()
-            .environment(coordinator)
-            .environment(appState)
+    var body: some Scene {
+        // Stable id so window position/size persists across launches.
+        WindowGroup(id: "main") {
+            coordinator.rootView()
+                .environment(coordinator)
+                .environment(appState)
+        }
+        .defaultSize(width: 1100, height: 720)
+        .commands {
+            CommandGroup(replacing: .newItem) {}
+            SidebarCommands()
+        }
+
+        Settings {
+            SettingsView()
+                .environment(coordinator)
+        }
     }
 }
